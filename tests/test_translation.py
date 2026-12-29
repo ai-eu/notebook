@@ -9,7 +9,7 @@ from app.database import AsyncSessionLocal
 from app.main import app
 from app.models import Recording, User
 from app.services import formatter
-from conftest import FakeAsyncClient, FakeResponse
+from conftest import sign_in, FakeAsyncClient, FakeResponse
 
 KEY = "gsk_" + "a" * 52
 
@@ -56,7 +56,7 @@ async def _create_recording(user_id: int, recording_id: str = "rec-1"):
 def test_translate_languages_endpoint():
     async def scenario():
         async with _client() as client:
-            await client.post("/api/auth/login", data={"key": KEY})
+            await sign_in(client, KEY)
             res = await client.get("/api/translate")
             assert res.status_code == 200
             data = res.json()
@@ -75,7 +75,7 @@ def test_transcript_page_renders_translation_columns():
     """The page ships the compact language dropdown and both column containers."""
     async def scenario():
         async with _client() as client:
-            await client.post("/api/auth/login", data={"key": KEY})
+            await sign_in(client, KEY)
             user_id = await _signed_in_user_id()
             await _create_recording(user_id)
 
@@ -105,7 +105,7 @@ def test_transcript_page_renders_translation_columns():
 def test_translate_returns_cached_translation():
     async def scenario():
         async with _client() as client:
-            await client.post("/api/auth/login", data={"key": KEY})
+            await sign_in(client, KEY)
             user_id = await _signed_in_user_id()
             folder = await _create_recording(user_id)
             # Pre-create the cache file.
@@ -124,7 +124,7 @@ def test_translate_returns_cached_translation():
 def test_translate_unsupported_language_rejected():
     async def scenario():
         async with _client() as client:
-            await client.post("/api/auth/login", data={"key": KEY})
+            await sign_in(client, KEY)
             user_id = await _signed_in_user_id()
             await _create_recording(user_id)
 
@@ -137,7 +137,7 @@ def test_translate_unsupported_language_rejected():
 def test_translate_no_formatted_txt_returns_404():
     async def scenario():
         async with _client() as client:
-            await client.post("/api/auth/login", data={"key": KEY})
+            await sign_in(client, KEY)
             user_id = await _signed_in_user_id()
             folder = settings.data_dir_absolute / str(user_id) / "rec-no-fmt"
             folder.mkdir(parents=True, exist_ok=True)
@@ -222,7 +222,7 @@ def test_translate_reports_the_groq_reason_in_detail(monkeypatch):
     """A Groq failure becomes HTTP 502 and the reason travels in `detail` for the UI."""
     async def scenario():
         async with _client() as client:
-            await client.post("/api/auth/login", data={"key": KEY})
+            await sign_in(client, KEY)
             user_id = await _signed_in_user_id()
             await _create_recording(user_id, "rec-groq-fail")
             fake = FakeAsyncClient(
@@ -245,7 +245,7 @@ def test_translate_returns_paragraph_breaks(monkeypatch):
     """Paragraphs of formatted.txt survive into the payload and the cache file."""
     async def scenario():
         async with _client() as client:
-            await client.post("/api/auth/login", data={"key": KEY})
+            await sign_in(client, KEY)
             user_id = await _signed_in_user_id()
             folder = await _create_recording(user_id, "rec-para")
             (folder / "formatted.txt").write_text(
@@ -276,7 +276,7 @@ def test_translate_rebuilds_a_cache_with_a_different_line_count(monkeypatch):
     """A cache from another sentence split is dropped instead of pairing wrong lines."""
     async def scenario():
         async with _client() as client:
-            await client.post("/api/auth/login", data={"key": KEY})
+            await sign_in(client, KEY)
             user_id = await _signed_in_user_id()
             folder = await _create_recording(user_id, "rec-stale")
             (folder / "formatted-uk.txt").write_text("Застарілий переклад.", encoding="utf-8")
@@ -300,7 +300,7 @@ def test_transcript_page_renders_the_formatted_lines_with_timings():
     """The original column is built from formatted.txt, exactly like the translation."""
     async def scenario():
         async with _client() as client:
-            await client.post("/api/auth/login", data={"key": KEY})
+            await sign_in(client, KEY)
             user_id = await _signed_in_user_id()
             folder = await _create_recording(user_id, "rec-units")
             (folder / "transcript.json").write_text(
@@ -337,7 +337,7 @@ def test_translate_answers_202_while_the_job_runs(monkeypatch):
     """A long transcript is translated in the background and the page polls it."""
     async def scenario():
         async with _client() as client:
-            await client.post("/api/auth/login", data={"key": KEY})
+            await sign_in(client, KEY)
             user_id = await _signed_in_user_id()
             await _create_recording(user_id, "rec-progress")
             fake = FakeAsyncClient(
@@ -414,7 +414,7 @@ def test_translate_reports_a_persistent_rate_limit_as_429(monkeypatch):
     """A key that stays throttled is reported as 429, not as a gateway error."""
     async def scenario():
         async with _client() as client:
-            await client.post("/api/auth/login", data={"key": KEY})
+            await sign_in(client, KEY)
             user_id = await _signed_in_user_id()
             await _create_recording(user_id, "rec-throttled")
             fake = FakeAsyncClient(

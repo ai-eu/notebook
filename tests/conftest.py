@@ -20,6 +20,7 @@ os.environ["SESSION_COOKIE_SECURE"] = "false"
 os.chdir(Path(__file__).resolve().parent.parent)
 
 from app.config import settings  # noqa: E402
+from app.auth import create_session  # noqa: E402
 from app.database import Base, engine, AsyncSessionLocal  # noqa: E402
 from app.models import Recording, StoredFile, User  # noqa: E402
 from app.services.storage import archive, telegram
@@ -193,6 +194,38 @@ def bot_api(monkeypatch):
     monkeypatch.setattr(telegram, "_pause", pauses)
     fake.pauses = pauses
     return fake
+
+
+async def sign_in(
+    client,
+    key: str | None = None,
+    *,
+    email: str = "alice@example.com",
+    name: str = "Alice",
+    google_sub: str | None = None,
+    key_valid: bool = True,
+) -> User:
+    async with AsyncSessionLocal() as db:
+        user = None
+        if key:
+            user = (
+                await db.execute(select(User).where(User.groq_key == key))
+            ).scalar_one_or_none()
+        if user is None:
+            user = User(
+                groq_key=key,
+                label=name,
+                name=name,
+                email=email,
+                google_sub=google_sub,
+                key_valid=key_valid,
+            )
+            db.add(user)
+            await db.commit()
+            await db.refresh(user)
+        token = await create_session(db, user.id)
+    client.cookies.set(settings.session_cookie_name, token)
+    return user
 
 
 def make_recording(monkeypatch, tmp_path, *, audio: bytes, name: str = "rec-1", with_transcript: bool = True) -> Path:

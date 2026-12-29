@@ -238,7 +238,7 @@ async def process_recording(recording_id: str, *, resume_audio: bool = False):
                 user.key_valid = False
             recording.status = "error"
             recording.error_message = (
-                "Groq rejected the API key. Sign in again with a valid key."
+                "Groq rejected the API key. Update it in the Groq key settings."
                 if isinstance(exc, GroqAuthError)
                 else f"{exc}. Check OPENROUTER_API_KEY."
             )

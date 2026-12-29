@@ -46,7 +46,9 @@ async def list_users():
     async with AsyncSessionLocal() as db:
         result = await db.execute(select(User).order_by(User.created_at))
         for u in result.scalars():
-            print(f"{u.id}\t{u.label or '-'}\t{mask_key(u.groq_key)}\tvalid={u.key_valid}\t{u.created_at}\t{u.last_seen_at}")
+            key = mask_key(u.groq_key) if u.groq_key else "-"
+            account = u.email or (f"google:{u.google_sub}" if u.google_sub else "-")
+            print(f"{u.id}\t{u.label or '-'}\t{account}\tkey={key}\tvalid={u.key_valid}\t{u.created_at}\t{u.last_seen_at}")
 
 
 async def rebind_key(user_id: int, new_key: str):
@@ -113,6 +115,9 @@ async def verify_key(user_id: int):
         user = await db.get(User, user_id)
         if not user:
             print(f"User {user_id} not found.")
+            return
+        if not user.groq_key:
+            print(f"User {user_id} has no Groq key.")
             return
         await _check_and_store(db, user, await validate_key(user.groq_key))
 

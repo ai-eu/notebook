@@ -7,6 +7,7 @@ from app.database import get_db
 from app.auth import get_session_user
 from app.config import settings
 from app.models import Recording
+from app.services.groq import mask_key
 from app.services.storage.artifacts import (
     KIND_FORMATTED,
     KIND_SENTENCES,
@@ -36,7 +37,11 @@ async def index(request: Request, db: AsyncSession = Depends(get_db)):
     return templates.TemplateResponse(
         request,
         "index.html",
-        {"user": user, "tts_enabled": settings.tts_enabled},
+        {
+            "user": user,
+            "tts_enabled": settings.tts_enabled,
+            "groq_key_mask": mask_key(user.groq_key) if user.groq_key else None,
+        },
     )
 
 

@@ -3,11 +3,14 @@
 {% block content %}
 <div class="container">
     <header>
-        <span>{{ user.label or 'User' }}</span>
+        <span>{{ user.name or user.email or user.label or 'User' }}</span>
         <div class="header-actions">
             <button id="theme-toggle" class="theme-toggle" type="button" aria-label="Switch to dark theme" title="Switch to dark theme">
                 <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
                 <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+            </button>
+            <button id="groq-key-btn" class="icon-btn" type="button" title="Groq API key" aria-label="Groq API key">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0 3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
             </button>
             {% if tts_enabled %}
             <button id="paste-btn" class="icon-btn" type="button" title="Paste text to speak" aria-label="Paste text to speak">
@@ -29,15 +32,22 @@
             </a>
         </div>
     </header>
-    {% if not user.key_valid %}
-    <p class="error">Groq rejected your API key. Log out and sign in with a valid one to keep transcribing.</p>
-    {% endif %}
+    <div id="groq-modal" class="sessions-modal hidden">
+        <div class="sessions-modal-box">
+            <h2>Groq API key</h2>
+            <p>Current key: <strong>{{ groq_key_mask or 'not connected' }}</strong></p>
+            <form id="groq-key-form" class="groq-key-form">
+                <input type="password" id="groq-key-input" name="key" required autocomplete="off" placeholder="gsk_...">
+                <button type="submit">Save key</button>
+            </form>
+            <p id="groq-key-message" class="error hidden"></p>
+            <p class="groq-key-hint">A key from the old key-based sign-in moves its recordings to this Google account.</p>
+        </div>
+    </div>
     <div id="sessions-modal" class="sessions-modal hidden">
         <div class="sessions-modal-box">
             <h2>Devices and access</h2>
-            <div id="device-code-area"></div>
             <div id="sessions-list">Loading…</div>
-            <button id="device-code-btn" class="sessions-add-btn" type="button">+ Add device</button>
         </div>
     </div>
     <div id="dropzone" class="dropzone">

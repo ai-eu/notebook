@@ -4,22 +4,28 @@ from sqlalchemy import select
 from starlette.requests import Request
 
 from app.auth import (
+    attach_groq_key,
     clear_login_failures,
     client_ip,
+    email_allowed,
     login_rate_limited,
-    login_with_groq_key,
+    login_with_google,
     record_login_failure,
 )
 from app.config import settings
 from app.database import AsyncSessionLocal
-from app.models import User
+from app.models import Recording, Session, User
 from app.services import groq
 from conftest import FakeAsyncClient, FakeResponse
 
 KEY = "gsk_" + "a" * 52
 
 
-async def _add_existing_user(db, key: str = KEY, label: str = "Alice") -> User:
+def _profile(sub="google-1", email="alice@example.com", name="Alice"):
+    return {"sub": sub, "email": email, "name": name, "picture": "https://example.com/a.png"}
+
+
+async def _add_legacy_user(db, key: str = KEY, label: str = "Alice") -> User:
     user = User(groq_key=key, label=label)
     db.add(user)
     await db.commit()
@@ -27,67 +33,106 @@ async def _add_existing_user(db, key: str = KEY, label: str = "Alice") -> User:
     return user
 
 
-def test_registers_a_new_user():
+def test_google_login_registers_a_new_user():
     async def scenario():
         async with AsyncSessionLocal() as db:
-            user, error = await login_with_groq_key(db, KEY)
+            user, error = await login_with_google(db, _profile())
             assert error is None
-            assert user.groq_key == KEY
-            assert user.label == groq.mask_key(KEY)
-            assert user.key_valid is True
-            assert user.last_verified_at is not None
+            assert user.google_sub == "google-1"
+            assert user.email == "alice@example.com"
+            assert user.name == "Alice"
+            assert user.label == "Alice"
+            assert user.groq_key is None
 
     asyncio.run(scenario())
 
 
-def test_second_login_reuses_the_same_user():
+def test_second_google_login_reuses_the_same_user():
     async def scenario():
         async with AsyncSessionLocal() as db:
-            first, _ = await login_with_groq_key(db, KEY)
-            second, _ = await login_with_groq_key(db, f"  {KEY}  ")
+            first, _ = await login_with_google(db, _profile())
+            second, _ = await login_with_google(db, _profile(name="Alice B."))
             assert first.id == second.id
+            assert second.name == "Alice B."
             assert len((await db.execute(select(User))).scalars().all()) == 1
 
     asyncio.run(scenario())
 
 
-def test_rejects_a_key_with_a_wrong_format():
+def test_google_login_rejects_missing_sub():
     async def scenario():
         async with AsyncSessionLocal() as db:
-            user, error = await login_with_groq_key(db, "invitation-key")
+            user, error = await login_with_google(db, {"email": "alice@example.com"})
             assert user is None
-            assert "gsk_" in error
+            assert "account id" in error
             assert (await db.execute(select(User))).scalars().all() == []
 
     asyncio.run(scenario())
 
 
-def test_rejects_unknown_keys_when_self_registration_is_off(monkeypatch):
+def test_google_registration_can_be_closed(monkeypatch):
     monkeypatch.setattr(settings, "allow_self_registration", False)
 
     async def scenario():
         async with AsyncSessionLocal() as db:
-            user, error = await login_with_groq_key(db, KEY)
+            user, error = await login_with_google(db, _profile())
+            assert user is None
+            assert "closed" in error
+
+    asyncio.run(scenario())
+
+
+def test_known_google_user_can_sign_in_when_registration_is_off(monkeypatch):
+    async def scenario():
+        async with AsyncSessionLocal() as db:
+            await login_with_google(db, _profile())
+        monkeypatch.setattr(settings, "allow_self_registration", False)
+        async with AsyncSessionLocal() as db:
+            user, error = await login_with_google(db, _profile())
+            assert error is None
+            assert user.email == "alice@example.com"
+
+    asyncio.run(scenario())
+
+
+def test_email_allow_list_blocks_other_accounts(monkeypatch):
+    monkeypatch.setattr(settings, "allowed_emails", "Alice@Example.com, bob@example.com")
+    assert email_allowed("alice@example.com")
+    assert email_allowed("bob@example.com")
+    assert not email_allowed("carol@example.com")
+    assert not email_allowed(None)
+
+    async def scenario():
+        async with AsyncSessionLocal() as db:
+            user, error = await login_with_google(db, _profile(email="carol@example.com"))
             assert user is None
             assert "not allowed" in error
 
     asyncio.run(scenario())
 
 
-def test_known_user_can_still_sign_in_when_self_registration_is_off(monkeypatch):
-    monkeypatch.setattr(settings, "allow_self_registration", False)
+def test_attaching_a_new_key_to_a_google_user(monkeypatch):
+    monkeypatch.setattr(settings, "mock_transcription", False)
+
+    async def fake_validate(key):
+        return "valid"
+
+    monkeypatch.setattr("app.auth.validate_key", fake_validate)
 
     async def scenario():
         async with AsyncSessionLocal() as db:
-            await _add_existing_user(db)
-            user, error = await login_with_groq_key(db, KEY)
+            user, _ = await login_with_google(db, _profile())
+            error = await attach_groq_key(db, user, KEY)
             assert error is None
-            assert user.label == "Alice"
+            await db.refresh(user)
+            assert user.groq_key == KEY
+            assert user.key_valid is True
+            assert user.last_verified_at is not None
 
     asyncio.run(scenario())
 
 
-def test_new_key_is_rejected_when_groq_says_it_is_invalid(monkeypatch):
+def test_attaching_rejects_bad_or_rejected_keys(monkeypatch):
     monkeypatch.setattr(settings, "mock_transcription", False)
 
     async def fake_validate(key):
@@ -97,79 +142,96 @@ def test_new_key_is_rejected_when_groq_says_it_is_invalid(monkeypatch):
 
     async def scenario():
         async with AsyncSessionLocal() as db:
-            user, error = await login_with_groq_key(db, KEY)
-            assert user is None
-            assert "rejected" in error
+            user, _ = await login_with_google(db, _profile())
+            bad = await attach_groq_key(db, user, "invitation-key")
+            assert "gsk_" in bad
+            rejected = await attach_groq_key(db, user, KEY)
+            assert "rejected" in rejected
+            await db.refresh(user)
+            assert user.groq_key is None
 
     asyncio.run(scenario())
 
 
-def test_new_key_is_rejected_when_groq_is_unreachable(monkeypatch):
-    monkeypatch.setattr(settings, "mock_transcription", False)
-
-    async def fake_validate(key):
-        return "unreachable"
-
-    monkeypatch.setattr("app.auth.validate_key", fake_validate)
-
+def test_attaching_old_key_moves_recordings_to_the_google_account():
     async def scenario():
         async with AsyncSessionLocal() as db:
-            user, error = await login_with_groq_key(db, KEY)
-            assert user is None
-            assert "Could not verify" in error
+            legacy = await _add_legacy_user(db)
+            db.add(
+                Recording(
+                    user_id=legacy.id,
+                    recording_id="rec-legacy",
+                    folder_path=f"{legacy.id}/rec-legacy",
+                    original_filename="old.m4a",
+                    status="done",
+                )
+            )
+            db.add(Session(id="old-session", user_id=legacy.id, expires_at=legacy.created_at))
+            await db.commit()
+            legacy_id = legacy.id
 
-    asyncio.run(scenario())
-
-
-def test_throttled_key_registers_the_user(monkeypatch):
-    monkeypatch.setattr(settings, "mock_transcription", False)
-
-    async def fake_validate(key):
-        return "throttled"
-
-    monkeypatch.setattr("app.auth.validate_key", fake_validate)
-
-    async def scenario():
-        async with AsyncSessionLocal() as db:
-            user, error = await login_with_groq_key(db, KEY)
+            user, _ = await login_with_google(db, _profile())
+            error = await attach_groq_key(db, user, f"  {KEY}  ")
             assert error is None
+            await db.refresh(user)
+            assert user.groq_key == KEY
             assert user.key_valid is True
 
-    asyncio.run(scenario())
-
-
-def test_revoked_key_does_not_lock_the_user_out_of_their_data(monkeypatch):
-    monkeypatch.setattr(settings, "mock_transcription", False)
-
-    async def fake_validate(key):
-        return "invalid"
-
-    monkeypatch.setattr("app.auth.validate_key", fake_validate)
-
-    async def scenario():
-        async with AsyncSessionLocal() as db:
-            await _add_existing_user(db)
-            user, error = await login_with_groq_key(db, KEY)
-            assert error is None
-            assert user.key_valid is False
+            assert await db.get(User, legacy_id) is None
+            recording = (
+                await db.execute(select(Recording).where(Recording.recording_id == "rec-legacy"))
+            ).scalar_one()
+            assert recording.user_id == user.id
+            assert await db.get(Session, "old-session") is None
 
     asyncio.run(scenario())
 
 
-def test_groq_outage_does_not_lock_a_known_user_out(monkeypatch):
+def test_old_key_cannot_be_claimed_by_second_google_account():
+    async def scenario():
+        async with AsyncSessionLocal() as db:
+            legacy = await _add_legacy_user(db)
+            first, _ = await login_with_google(db, _profile(sub="google-1", email="a@example.com"))
+            assert await attach_groq_key(db, first, KEY) is None
+            second, _ = await login_with_google(db, _profile(sub="google-2", email="b@example.com"))
+            error = await attach_groq_key(db, second, KEY)
+            assert "already attached" in error
+            assert legacy.id != first.id
+
+    asyncio.run(scenario())
+
+
+def test_attaching_replaces_the_current_key_without_moving_history(monkeypatch):
     monkeypatch.setattr(settings, "mock_transcription", False)
 
     async def fake_validate(key):
-        return "unreachable"
+        return "valid"
 
     monkeypatch.setattr("app.auth.validate_key", fake_validate)
 
     async def scenario():
+        new_key = "gsk_" + "c" * 52
         async with AsyncSessionLocal() as db:
-            await _add_existing_user(db)
-            user, error = await login_with_groq_key(db, KEY)
+            user, _ = await login_with_google(db, _profile())
+            user.groq_key = KEY
+            db.add(
+                Recording(
+                    user_id=user.id,
+                    recording_id="rec-own",
+                    folder_path=f"{user.id}/rec-own",
+                    original_filename="own.m4a",
+                    status="done",
+                )
+            )
+            await db.commit()
+            error = await attach_groq_key(db, user, new_key)
             assert error is None
-            assert user.key_valid is True
+            await db.refresh(user)
+            assert user.groq_key == new_key
+            owned = (
+                await db.execute(select(Recording).where(Recording.recording_id == "rec-own"))
+            ).scalar_one()
+            assert owned.user_id == user.id
 
     asyncio.run(scenario())
 

@@ -6,6 +6,7 @@ from sqlalchemy import func, select
 from app.config import settings
 from app.database import AsyncSessionLocal
 from app.main import app
+from conftest import sign_in
 from app.models import Recording, RecordingArtifact, User
 from app.services.storage.artifacts import (
     KIND_FORMATTED,
@@ -99,7 +100,7 @@ def test_artifact_round_trip_updates_in_place():
 def test_transcript_page_reads_artifacts_without_local_files():
     async def scenario():
         async with _client() as client:
-            await client.post("/api/auth/login", data={"key": KEY})
+            await sign_in(client, KEY)
             async with AsyncSessionLocal() as db:
                 user_id = (await db.execute(select(User))).scalars().first().id
                 db.add(
@@ -132,7 +133,7 @@ def test_transcript_page_reads_artifacts_without_local_files():
 def test_download_uses_the_formatted_artifact():
     async def scenario():
         async with _client() as client:
-            await client.post("/api/auth/login", data={"key": KEY})
+            await sign_in(client, KEY)
             async with AsyncSessionLocal() as db:
                 user_id = (await db.execute(select(User))).scalars().first().id
                 db.add(

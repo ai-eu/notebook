@@ -23,7 +23,11 @@ class User(Base):
     __tablename__ = "users"
 
     id = Column(Integer, primary_key=True, index=True)
-    groq_key = Column(String(128), unique=True, index=True, nullable=False)
+    google_sub = Column(String(64), unique=True, index=True, nullable=True)
+    email = Column(String(255), index=True, nullable=True)
+    name = Column(String(255), nullable=True)
+    picture = Column(String(500), nullable=True)
+    groq_key = Column(String(128), unique=True, index=True, nullable=True)
     label = Column(String(255), nullable=True)
     key_valid = Column(Boolean, default=True)
     created_at = Column(DateTime, default=now_utc)
@@ -168,20 +172,6 @@ class RemoteCleanup(Base):
     last_error = Column(Text, nullable=True)
     created_at = Column(DateTime, default=now_utc)
 
-
-class DeviceInvite(Base):
-    """Short-lived one-time code that lets a new device log in without the key."""
-
-    __tablename__ = "device_invites"
-
-    id = Column(Integer, primary_key=True, index=True)
-    code = Column(String(6), unique=True, index=True, nullable=False)
-    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
-    created_at = Column(DateTime, default=now_utc)
-    expires_at = Column(DateTime, nullable=False)
-    used_at = Column(DateTime, nullable=True)
-
-    user = relationship("User")
 
 
 

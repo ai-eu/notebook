@@ -6,6 +6,7 @@ from sqlalchemy import select
 from app.config import settings
 from app.database import AsyncSessionLocal
 from app.main import app
+from conftest import sign_in
 from app.models import Recording
 from app.services import processing
 
@@ -38,7 +39,7 @@ def _stub_tts_pipeline(monkeypatch):
 def test_voices_endpoint(monkeypatch):
     async def scenario():
         async with _client() as client:
-            await client.post("/api/auth/login", data={"key": KEY})
+            await sign_in(client, KEY)
             response = await client.get("/api/tts/voices")
             assert response.status_code == 200
             data = response.json()
@@ -58,7 +59,7 @@ def test_tts_upload_happy_path(monkeypatch):
 
     async def scenario():
         async with _client() as client:
-            await client.post("/api/auth/login", data={"key": KEY})
+            await sign_in(client, KEY)
             response = await client.post(
                 "/api/tts/upload",
                 files={"file": ("note.md", "Hello TTS world.".encode("utf-8"), "text/markdown")},
@@ -87,7 +88,7 @@ def test_tts_upload_happy_path(monkeypatch):
 def test_tts_upload_rejects_wrong_extension():
     async def scenario():
         async with _client() as client:
-            await client.post("/api/auth/login", data={"key": KEY})
+            await sign_in(client, KEY)
             response = await client.post(
                 "/api/tts/upload",
                 files={"file": ("song.mp3", b"id3", "audio/mpeg")},
@@ -103,7 +104,7 @@ def test_tts_upload_rejects_too_long_text(monkeypatch):
 
     async def scenario():
         async with _client() as client:
-            await client.post("/api/auth/login", data={"key": KEY})
+            await sign_in(client, KEY)
             response = await client.post(
                 "/api/tts/upload",
                 files={"file": ("note.txt", b"x" * 11, "text/plain")},
@@ -119,7 +120,7 @@ def test_tts_upload_rejects_empty_text(monkeypatch):
 
     async def scenario():
         async with _client() as client:
-            await client.post("/api/auth/login", data={"key": KEY})
+            await sign_in(client, KEY)
             response = await client.post(
                 "/api/tts/upload",
                 files={"file": ("note.txt", b"   \n ", "text/plain")},
@@ -148,7 +149,7 @@ def test_tts_upload_disabled(monkeypatch):
 
     async def scenario():
         async with _client() as client:
-            await client.post("/api/auth/login", data={"key": KEY})
+            await sign_in(client, KEY)
             response = await client.post(
                 "/api/tts/upload",
                 files={"file": ("note.txt", b"hi", "text/plain")},
@@ -163,7 +164,7 @@ def test_status_reports_tts_fields(monkeypatch):
 
     async def scenario():
         async with _client() as client:
-            await client.post("/api/auth/login", data={"key": KEY})
+            await sign_in(client, KEY)
             await client.post(
                 "/api/tts/upload",
                 files={"file": ("note.txt", "hi".encode("utf-8"), "text/plain")},
@@ -203,7 +204,7 @@ def test_status_reports_tts_fields(monkeypatch):
 def test_index_shows_tts_ui_when_enabled():
     async def scenario():
         async with _client() as client:
-            await client.post("/api/auth/login", data={"key": KEY})
+            await sign_in(client, KEY)
             page = await client.get("/")
             assert 'id="voice-row"' in page.text
             assert 'id="voice-select"' in page.text
@@ -221,7 +222,7 @@ def test_index_hides_tts_ui_when_disabled(monkeypatch):
 
     async def scenario():
         async with _client() as client:
-            await client.post("/api/auth/login", data={"key": KEY})
+            await sign_in(client, KEY)
             page = await client.get("/")
             assert 'id="voice-row"' not in page.text
             assert 'id="voice-select"' not in page.text
@@ -235,7 +236,7 @@ def test_index_hides_tts_ui_when_disabled(monkeypatch):
 def test_status_of_a_transcription_has_no_tts_fields():
     async def scenario():
         async with _client() as client:
-            await client.post("/api/auth/login", data={"key": KEY})
+            await sign_in(client, KEY)
             response = await client.post(
                 "/api/upload",
                 files={"file": ("rec.m4a", b"audio-bytes", "audio/mp4")},

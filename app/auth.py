@@ -1,13 +1,12 @@
-import logging
 import secrets
 import time
 from datetime import datetime, timedelta, timezone
 from fastapi import Request, HTTPException, status, Depends
-from sqlalchemy import select, delete as sa_delete
+from sqlalchemy import select, delete as sa_delete, update as sa_update
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db
 from app.config import settings
-from app.models import User, Session as UserSession
+from app.models import User, Recording, Session as UserSession
 from app.services.groq import is_groq_key_format, mask_key, validate_key
 
 
@@ -59,101 +58,107 @@ def clear_login_failures(ip: str | None) -> None:
         _login_failures.pop(ip, None)
 
 
-async def login_with_groq_key(db: AsyncSession, key: str) -> tuple[User | None, str | None]:
-    """Sign in with a Groq API key, registering a new user when allowed.
+def email_allowed(email: str | None) -> bool:
+    allowed = {value.strip().lower() for value in settings.allowed_emails.split(",") if value.strip()}
+    if not allowed:
+        return True
+    return bool(email and email.strip().lower() in allowed)
 
-    Returns (user, error) — exactly one of the two is set.
-    """
-    key = key.strip()
-    if not is_groq_key_format(key):
-        return None, "That does not look like a Groq API key (expected gsk_...)."
 
-    result = await db.execute(select(User).where(User.groq_key == key))
-    user = result.scalar_one_or_none()
-    check_remote = settings.validate_groq_key_on_login and not settings.mock_transcription
+async def login_with_google(db: AsyncSession, profile: dict) -> tuple[User | None, str | None]:
+    sub = str(profile.get("sub") or "").strip()
+    if not sub:
+        return None, "Google did not return an account id."
+
+    email = (profile.get("email") or "").strip().lower() or None
+    name = (profile.get("name") or "").strip() or None
+    picture = (profile.get("picture") or "").strip() or None
+
+    if not email_allowed(email):
+        return None, "This account is not allowed to use this app."
+
+    user = (
+        await db.execute(select(User).where(User.google_sub == sub))
+    ).scalar_one_or_none()
 
     if user is None:
         if not settings.allow_self_registration:
-            return None, "This key is not allowed. Ask the administrator to add it."
-        if check_remote:
-            # A brand new key must be proven valid before it creates an account.
-            result_status = await validate_key(key)
-            if result_status == "invalid":
-                return None, "Groq rejected this API key."
-            if result_status == "unreachable":
-                return None, "Could not verify the key with Groq. Please try again."
-        user = User(groq_key=key, label=mask_key(key), last_verified_at=_now())
+            return None, "Registration is closed. Ask the administrator to add your account."
+        user = User(
+            google_sub=sub,
+            email=email,
+            name=name,
+            picture=picture,
+            label=name or email,
+        )
         db.add(user)
         await db.commit()
         await db.refresh(user)
         return user, None
 
-    # Known key: never lock a user out of their own transcripts, but flag a dead key
-    # so the UI can ask for a new one.
-    if check_remote:
-        result_status = await validate_key(key)
-        if result_status == "invalid":
-            logging.warning("Groq rejected the stored key of user %s", user.id)
-            user.key_valid = False
-            await db.commit()
-            return user, None
-        if result_status in ("valid", "throttled"):
-            user.key_valid = True
-            user.last_verified_at = _now()
-
+    user.email = email or user.email
+    user.name = name or user.name
+    user.picture = picture or user.picture
+    if not user.label:
+        user.label = name or email
     user.last_seen_at = _now()
     await db.commit()
     return user, None
 
 
-DEVICE_INVITE_TTL_SECONDS = 600  # codes are short-lived: 10 minutes
+async def attach_groq_key(db: AsyncSession, user: User, raw_key: str) -> str | None:
+    key = (raw_key or "").strip()
+    if not is_groq_key_format(key):
+        return "That does not look like a Groq API key (expected gsk_...)."
 
+    owner = (
+        await db.execute(select(User).where(User.groq_key == key))
+    ).scalar_one_or_none()
 
-async def create_device_invite(db: AsyncSession, user_id: int) -> str:
-    """Generate a one-time 6-digit code that a new device can redeem instead of the key."""
-    from app.models import DeviceInvite
+    if owner is not None and owner.id != user.id:
+        if owner.google_sub is not None:
+            return "This Groq API key is already attached to another account."
+        await _merge_legacy_user(db, user, owner, key)
+        return None
 
-    # Housekeeping first: drop expired/used codes so the table stays tiny.
-    await revoke_device_invites(db, user_id)
-
-    # Retry on the (astronomically unlikely) unique-code collision.
-    for _ in range(5):
-        code = f"{secrets.randbelow(1_000_000):06d}"
-        result = await db.execute(select(DeviceInvite).where(DeviceInvite.code == code))
-        if result.scalar_one_or_none() is None:
-            break
+    if not settings.mock_transcription:
+        result = await validate_key(key)
+        if result == "invalid":
+            return "Groq rejected this API key."
+        if result == "unreachable":
+            return "Could not verify the key with Groq. Please try again."
     else:
-        return await create_device_invite(db, user_id)
+        result = "valid"
 
-    expires = _now().replace(tzinfo=None) + timedelta(seconds=DEVICE_INVITE_TTL_SECONDS)
-    db.add(DeviceInvite(code=code, user_id=user_id, expires_at=expires))
+    user.groq_key = key
+    user.key_valid = True
+    if result in ("valid", "throttled"):
+        user.last_verified_at = _now()
+    if not user.label:
+        user.label = mask_key(key)
     await db.commit()
-    return code
+    return None
 
 
-async def redeem_device_invite(db: AsyncSession, code: str) -> User | None:
-    """Consume a one-time code and return its user, or None if invalid."""
-    from app.models import DeviceInvite
+async def _merge_legacy_user(db: AsyncSession, user: User, legacy: User, key: str) -> None:
+    legacy_valid = legacy.key_valid
+    legacy_verified = legacy.last_verified_at
+    legacy_label = legacy.label
+    await db.execute(
+        sa_update(Recording)
+        .where(Recording.user_id == legacy.id)
+        .values(user_id=user.id)
+    )
+    await db.execute(sa_delete(UserSession).where(UserSession.user_id == legacy.id))
+    await db.flush()
+    await db.delete(legacy)
+    await db.flush()
 
-    code = (code or "").strip()
-    if not code.isdigit() or len(code) != 6:
-        return None
-    result = await db.execute(select(DeviceInvite).where(DeviceInvite.code == code))
-    invite = result.scalar_one_or_none()
-    # SQLite returns naive datetimes; compare in the same (UTC) convention.
-    now = _now().replace(tzinfo=None)
-    if invite is None or invite.used_at is not None or invite.expires_at < now:
-        return None
-    invite.used_at = now
-    await db.commit()
-    return await db.get(User, invite.user_id)
-
-
-async def revoke_device_invites(db: AsyncSession, user_id: int) -> None:
-    """Immediately invalidate any active invite codes of the user."""
-    from app.models import DeviceInvite
-
-    await db.execute(sa_delete(DeviceInvite).where(DeviceInvite.user_id == user_id))
+    user.groq_key = key
+    user.key_valid = bool(legacy_valid)
+    user.last_verified_at = legacy_verified
+    if not user.label:
+        user.label = legacy_label
     await db.commit()
 
 

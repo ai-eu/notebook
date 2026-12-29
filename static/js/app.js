@@ -57,25 +57,42 @@ function setupDropzone(zone, fileInputEl, onFile) {
 
 setupDropzone(dropzone, fileInput, handleFile);
 
-// --- Device login code: one-time 6-digit code, shown inside the devices modal ---
+const groqKeyBtn = document.getElementById('groq-key-btn');
+const groqModal = document.getElementById('groq-modal');
+if (groqKeyBtn && groqModal) {
+    const form = document.getElementById('groq-key-form');
+    const input = document.getElementById('groq-key-input');
+    const message = document.getElementById('groq-key-message');
 
-const deviceCodeBtn = document.getElementById('device-code-btn');
-const deviceCodeArea = document.getElementById('device-code-area');
-if (deviceCodeBtn && deviceCodeArea) {
-    deviceCodeBtn.addEventListener('click', async () => {
-        deviceCodeBtn.disabled = true;
-        try {
-            const res = await fetch('/api/auth/device/code', { method: 'POST' });
-            if (!res.ok) throw new Error('failed');
-            const { code } = await res.json();
-            await navigator.clipboard.writeText(code).catch(() => {});
-            deviceCodeArea.innerHTML = `<div class="device-code">${code}</div>`;
-            deviceCodeBtn.remove();
-        } catch {
-            deviceCodeArea.innerHTML = '';
-            deviceCodeBtn.disabled = false;
-        }
+    groqKeyBtn.addEventListener('click', () => {
+        groqModal.classList.remove('hidden');
+        if (input) input.focus();
     });
+    groqModal.addEventListener('click', (e) => {
+        if (e.target === groqModal) groqModal.classList.add('hidden');
+    });
+    if (form && input && message) {
+        form.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            message.classList.add('hidden');
+            try {
+                const res = await fetch('/api/auth/groq-key', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ key: input.value }),
+                });
+                const data = await res.json().catch(() => ({}));
+                if (res.ok && data.ok) {
+                    window.location.reload();
+                    return;
+                }
+                message.textContent = data.error || data.detail || 'Could not save the key.';
+            } catch {
+                message.textContent = 'Could not save the key.';
+            }
+            message.classList.remove('hidden');
+        });
+    }
 }
 
 // --- Devices and access: list active sessions, revoke individual devices ---

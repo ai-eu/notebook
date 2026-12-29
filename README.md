@@ -11,7 +11,7 @@ FastAPI web app for drag-and-drop audio/video upload, automatic MP3 conversion, 
 - Tags and a comment per recording: tags show as colored chips on the card (edit via the tag icon in the card corner), the comment is shown above the transcript on the transcript page.
 - Supports audio/video formats including Apple files: `.mp3`, `.wav`, `.ogg`, `.flac`, `.m4a`, `.aac`, `.caf`, `.aif`, `.aiff`, `.wma`, `.amr`, `.3gp`, `.webm`, `.mp4`, `.mov`, `.mkv`.
 - SQLite database with relative recording folder paths (`<user_id>/<recording_id>`) so the `data/` directory and database can be moved between servers.
-- Sign-in with a personal Groq API key: the key is stored with the account and used for that user's transcriptions, so everyone runs on their own quota.
+- Sign-in with Google (OAuth 2.0); a personal Groq API key is connected in the account after sign-in and used for that user's transcriptions, so everyone runs on their own quota.
 - Pluggable transcription: Groq Whisper by default, or an OpenRouter speech-to-text model (for example `nvidia/nemotron-3.5-transcribe`) through the shared `OPENROUTER_API_KEY`; switch it with `TRANSCRIPTION_PROVIDER`.
 - **Telegram-first storage:** the audio and original uploads live in a private channel; transcripts, sentence timings and translations live in SQLite. Local files survive for `LOCAL_RETENTION_DAYS` (7 by default) after a verified archive, then only the LRU audio cache remains. Users of the app do not need a Telegram account.
 - **Canonical sentence document:** the page, player and translation all read the same `sentences` artifact from SQLite. No fuzzy word matching or re-splitting on every page load.
@@ -23,6 +23,7 @@ FastAPI web app for drag-and-drop audio/video upload, automatic MP3 conversion, 
 - Python 3.11+
 - `ffmpeg` + `ffprobe`
 - Debian/Ubuntu VPS (for deployment)
+- A Google OAuth 2.0 client (`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`)
 - A Groq API key per user: https://console.groq.com/keys
 
 ## Local run (Windows / Linux)
@@ -46,7 +47,11 @@ pip install -r requirements.txt
 # Linux: .venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
 
-Open http://localhost:8000 and sign in with a Groq API key (https://console.groq.com/keys).
+Open http://localhost:8000 and sign in with Google. Create an OAuth client of type
+"Web application" at https://console.cloud.google.com/apis/credentials and add
+`GOOGLE_REDIRECT_URI` to its authorised redirect URIs. After sign-in, connect a Groq API key
+(https://console.groq.com/keys) in the key settings; an old key from the previous key-based
+sign-in moves its recordings to the Google account.
 
 ## Test mode without Groq
 
@@ -70,7 +75,7 @@ OpenRouter is called through its OpenAI-compatible `POST /api/v1/audio/transcrip
 with `response_format=verbose_json`, so chunking, timings and the sentence document are
 unchanged. OpenRouter has no `prompt` field: bias the vocabulary with
 `OPENROUTER_KEYTERMS` (a JSON list) instead, and only for providers that support it.
-Groq is still used for sign-in and `SMART_FORMAT`. Check the key and the remaining spend
+Groq is still used for `SMART_FORMAT`. Check the key and the remaining spend
 limit with `python -m app.cli verify-transcription-key`.
 
 ## Tests
@@ -86,7 +91,7 @@ The commands below use the project venv explicitly, so they work without activat
 On Windows use `.venv\Scripts\python` instead of `.venv/bin/python`.
 
 ```bash
-# Register a user in advance (required when ALLOW_SELF_REGISTRATION=false)
+# Pre-register a legacy key account; its owner claims it after Google sign-in
 .venv/bin/python -m app.cli add-user "User name" --key gsk_...
 .venv/bin/python -m app.cli list-users
 # Replace a user's key, keeping their recordings (e.g. after rotating it at Groq)

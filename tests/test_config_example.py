@@ -26,3 +26,11 @@ def test_env_example_documents_every_setting():
 def test_env_example_has_no_stale_settings():
     stale = _documented_settings() - _declared_settings()
     assert not stale, f".env.example lists settings that no longer exist: {sorted(stale)}"
+
+
+def test_comma_separated_and_json_lists_are_accepted(monkeypatch):
+    monkeypatch.setenv("TRANSLATION_TARGET_LANGUAGES", "en,uk, pt-PT")
+    monkeypatch.setenv("OPENROUTER_KEYTERMS", '["Nemotron", "Groq"]')
+    loaded = Settings(_env_file=None)
+    assert loaded.translation_target_languages == ["en", "uk", "pt-PT"]
+    assert loaded.openrouter_keyterms == ["Nemotron", "Groq"]

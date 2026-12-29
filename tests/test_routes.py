@@ -7,6 +7,7 @@ from sqlalchemy import select
 from app.config import settings
 from app.database import AsyncSessionLocal
 from app.main import app
+from conftest import sign_in
 from app.models import Recording, User
 from app.services.storage import archive
 
@@ -45,7 +46,7 @@ async def _create_recording(user_id: int, recording_id: str = "rec-1", audio: by
 def test_txt_download_appears_only_when_the_file_is_ready():
     async def scenario():
         async with _client() as client:
-            await client.post("/api/auth/login", data={"key": KEY})
+            await sign_in(client, KEY)
             folder = await _create_recording(await _signed_in_user_id())
             # Nothing to build a transcript from yet.
             (folder / "transcript.json").unlink()
@@ -67,7 +68,7 @@ def test_txt_download_appears_only_when_the_file_is_ready():
 def test_audio_route_pulls_evicted_audio_into_the_cache(monkeypatch, tmp_path, bot_api):
     async def scenario():
         async with _client() as client:
-            await client.post("/api/auth/login", data={"key": KEY})
+            await sign_in(client, KEY)
             user_id = await _signed_in_user_id()
             folder = await _create_recording(user_id)
 
@@ -89,12 +90,16 @@ def test_audio_route_pulls_evicted_audio_into_the_cache(monkeypatch, tmp_path, b
     asyncio.run(scenario())
 
 
-def test_login_page_asks_for_a_groq_key():
+def test_login_page_offers_google_sign_in(monkeypatch):
+    monkeypatch.setattr(settings, "google_client_id", "client-id")
+    monkeypatch.setattr(settings, "google_client_secret", "client-secret")
+
     async def scenario():
         async with _client() as client:
             response = await client.get("/api/auth/login")
             assert response.status_code == 200
-            assert "Groq API key" in response.text
+            assert "Sign in with Google" in response.text
+            assert "/api/auth/google/start" in response.text
 
     asyncio.run(scenario())
 
@@ -113,7 +118,7 @@ def test_pages_bootstrap_the_color_theme():
 def test_index_offers_the_theme_toggle():
     async def scenario():
         async with _client() as client:
-            await client.post("/api/auth/login", data={"key": KEY})
+            await sign_in(client, KEY)
             response = await client.get("/")
             assert response.status_code == 200
             assert 'id="theme-toggle"' in response.text
@@ -125,7 +130,7 @@ def test_upload_rejects_a_file_over_the_size_limit(monkeypatch):
     async def scenario():
         monkeypatch.setattr(settings, "upload_max_size_mb", 1)
         async with _client() as client:
-            await client.post("/api/auth/login", data={"key": KEY})
+            await sign_in(client, KEY)
             response = await client.post(
                 "/api/upload",
                 files={"file": ("big.mp3", b"x" * (1024 * 1024 + 1), "audio/mpeg")},
@@ -141,7 +146,7 @@ def test_upload_rejects_a_file_over_the_size_limit(monkeypatch):
 def test_recordings_are_paginated():
     async def scenario():
         async with _client() as client:
-            await client.post("/api/auth/login", data={"key": KEY})
+            await sign_in(client, KEY)
             user_id = await _signed_in_user_id()
             await _create_recording(user_id, "rec-1")
             await _create_recording(user_id, "rec-2")
@@ -163,7 +168,7 @@ def test_recordings_are_paginated():
 def test_recordings_are_filtered_by_a_whole_tag():
     async def scenario():
         async with _client() as client:
-            await client.post("/api/auth/login", data={"key": KEY})
+            await sign_in(client, KEY)
             user_id = await _signed_in_user_id()
             await _create_recording(user_id, "rec-1")
             await _create_recording(user_id, "rec-2")
@@ -194,7 +199,7 @@ def test_recordings_are_filtered_by_a_whole_tag():
 def test_recording_tags_endpoint_lists_every_user_tag():
     async def scenario():
         async with _client() as client:
-            await client.post("/api/auth/login", data={"key": KEY})
+            await sign_in(client, KEY)
             user_id = await _signed_in_user_id()
             await _create_recording(user_id, "rec-1")
             await _create_recording(user_id, "rec-2")
@@ -241,10 +246,19 @@ def test_admin_endpoints_are_gone():
     asyncio.run(scenario())
 
 
-def test_login_creates_a_session():
+def test_google_callback_creates_a_session(monkeypatch):
+    async def fake_profile(code):
+        return {"sub": "google-1", "email": "alice@example.com", "name": "Alice"}
+
+    monkeypatch.setattr("app.routers.auth.google_oauth.fetch_profile", fake_profile)
+
     async def scenario():
         async with _client() as client:
-            response = await client.post("/api/auth/login", data={"key": KEY})
+            client.cookies.set("google_oauth_state", "state-1")
+            response = await client.get(
+                "/api/auth/google/callback?code=abc&state=state-1",
+                follow_redirects=False,
+            )
             assert response.status_code == 303
             assert client.cookies.get(settings.session_cookie_name)
 
@@ -259,24 +273,58 @@ def test_login_creates_a_session():
     asyncio.run(scenario())
 
 
-def test_login_rejects_a_key_with_a_wrong_format():
+def test_groq_key_login_endpoint_is_gone():
     async def scenario():
         async with _client() as client:
-            response = await client.post("/api/auth/login", data={"key": "invitation-key"})
-            assert response.status_code == 401
-            assert not client.cookies.get(settings.session_cookie_name)
+            response = await client.post("/api/auth/login", data={"key": KEY})
+            assert response.status_code == 405
 
     asyncio.run(scenario())
 
 
-def test_login_is_rate_limited_after_repeated_failures(monkeypatch):
-    monkeypatch.setattr(settings, "login_rate_limit_attempts", 2)
+def test_google_callback_rejects_state_mismatch():
+    async def scenario():
+        async with _client() as client:
+            client.cookies.set("google_oauth_state", "state-1")
+            response = await client.get(
+                "/api/auth/google/callback?code=abc&state=other",
+                follow_redirects=False,
+            )
+            assert response.status_code == 400
+
+    asyncio.run(scenario())
+
+
+def test_groq_key_endpoint_attaches_key_to_google_user():
+    async def scenario():
+        async with _client() as client:
+            await sign_in(client, None, google_sub="google-key", name="Alice")
+            response = await client.post("/api/auth/groq-key", json={"key": KEY})
+            assert response.status_code == 200
+            assert response.json() == {"ok": True}
+
+            index = await client.get("/")
+            assert index.status_code == 200
+            assert KEY not in index.text
+            assert "gsk_...aaaa" in index.text
+
+            bad = await client.post("/api/auth/groq-key", json={"key": "nope"})
+            assert bad.status_code == 400
+            assert bad.json()["ok"] is False
+
+    asyncio.run(scenario())
+
+
+def test_google_start_redirects_to_google(monkeypatch):
+    monkeypatch.setattr(settings, "google_client_id", "client-id")
+    monkeypatch.setattr(settings, "google_client_secret", "client-secret")
 
     async def scenario():
         async with _client() as client:
-            for _ in range(2):
-                assert (await client.post("/api/auth/login", data={"key": "nope"})).status_code == 401
-            assert (await client.post("/api/auth/login", data={"key": "nope"})).status_code == 429
+            response = await client.get("/api/auth/google/start", follow_redirects=False)
+            assert response.status_code == 302
+            assert response.headers["location"].startswith("https://accounts.google.com/")
+            assert client.cookies.get("google_oauth_state")
 
     asyncio.run(scenario())
 
@@ -284,7 +332,7 @@ def test_login_is_rate_limited_after_repeated_failures(monkeypatch):
 def test_logout_drops_the_session():
     async def scenario():
         async with _client() as client:
-            await client.post("/api/auth/login", data={"key": KEY})
+            await sign_in(client, KEY)
             assert (await client.get("/api/recordings")).status_code == 200
 
             await client.get("/api/auth/logout")
@@ -296,7 +344,7 @@ def test_logout_drops_the_session():
 def test_audio_is_served_locally_while_it_is_still_here(bot_api):
     async def scenario():
         async with _client() as client:
-            await client.post("/api/auth/login", data={"key": KEY})
+            await sign_in(client, KEY)
             await _create_recording(await _signed_in_user_id())
 
             response = await client.get("/api/recordings/rec-1/audio")
@@ -311,7 +359,7 @@ def test_audio_is_served_locally_while_it_is_still_here(bot_api):
 def test_audio_is_pulled_back_from_the_archive_when_it_is_gone(bot_api):
     async def scenario():
         async with _client() as client:
-            await client.post("/api/auth/login", data={"key": KEY})
+            await sign_in(client, KEY)
             folder = await _create_recording(await _signed_in_user_id())
             await archive.archive_recording("rec-1")
             (folder / "audio.mp3").unlink()
@@ -332,7 +380,7 @@ def test_audio_is_pulled_back_from_the_archive_when_it_is_gone(bot_api):
 def test_audio_answers_503_when_the_archive_cannot_be_reached(bot_api):
     async def scenario():
         async with _client() as client:
-            await client.post("/api/auth/login", data={"key": KEY})
+            await sign_in(client, KEY)
             folder = await _create_recording(await _signed_in_user_id())
             await archive.archive_recording("rec-1")
             (folder / "audio.mp3").unlink()
@@ -350,7 +398,7 @@ def test_audio_answers_503_when_the_archive_cannot_be_reached(bot_api):
 def test_deleting_a_recording_also_deletes_the_channel_copy(bot_api):
     async def scenario():
         async with _client() as client:
-            await client.post("/api/auth/login", data={"key": KEY})
+            await sign_in(client, KEY)
             folder = await _create_recording(await _signed_in_user_id())
             await archive.archive_recording("rec-1")
 
@@ -367,7 +415,7 @@ def test_deleting_a_recording_also_deletes_the_channel_copy(bot_api):
 def test_recording_tags_and_comment_can_be_updated():
     async def scenario():
         async with _client() as client:
-            await client.post("/api/auth/login", data={"key": KEY})
+            await sign_in(client, KEY)
             await _create_recording(await _signed_in_user_id())
 
             response = await client.put(
@@ -406,7 +454,7 @@ def test_tags_require_a_session():
 def test_index_offers_the_tag_filter_bar():
     async def scenario():
         async with _client() as client:
-            await client.post("/api/auth/login", data={"key": KEY})
+            await sign_in(client, KEY)
             response = await client.get("/")
             assert response.status_code == 200
             assert 'id="tags-filter"' in response.text

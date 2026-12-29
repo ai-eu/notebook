@@ -3,7 +3,7 @@ import sqlite3
 
 from sqlalchemy import create_engine, inspect, text
 
-from app.database import Base, _add_missing_columns, _ensure_indexes
+from app.database import Base, _add_missing_columns, _ensure_indexes, _migrate_users_to_google
 
 
 OLD_RECORDINGS_SCHEMA = """
@@ -45,6 +45,68 @@ def test_new_columns_are_added_to_an_existing_database(tmp_path):
         assert "ix_recordings_user_created" in indexes
         # the row that existed before the upgrade keeps its data and gets the default
         assert conn.execute(text("SELECT recording_id, storage_state FROM recordings")).one() == ("rec-1", "local")
+    engine.dispose()
+
+
+OLD_USERS_SCHEMA = """
+CREATE TABLE users (
+    id INTEGER PRIMARY KEY,
+    groq_key VARCHAR(128) NOT NULL UNIQUE,
+    label VARCHAR(255),
+    key_valid BOOLEAN,
+    created_at DATETIME,
+    last_seen_at DATETIME,
+    last_verified_at DATETIME
+)
+"""
+
+
+def test_users_are_migrated_for_google_sign_in(tmp_path):
+    db_path = tmp_path / "old.db"
+    connection = sqlite3.connect(db_path)
+    connection.execute(OLD_USERS_SCHEMA)
+    connection.execute(
+        "INSERT INTO users (id, groq_key, label, key_valid, created_at) "
+        "VALUES (1, 'gsk_legacy', 'Alice', 1, '2026-09-15 20:20:17')"
+    )
+    connection.execute(
+        "CREATE TABLE recordings ("
+        " id INTEGER PRIMARY KEY,"
+        " user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,"
+        " recording_id VARCHAR(64) NOT NULL)"
+    )
+    connection.execute(
+        "INSERT INTO recordings (id, user_id, recording_id) VALUES (1, 1, 'rec-1')"
+    )
+    connection.commit()
+    connection.close()
+
+    engine = create_engine(f"sqlite:///{db_path}")
+    with engine.connect() as conn:
+        conn = conn.execution_options(isolation_level="AUTOCOMMIT")
+        _migrate_users_to_google(conn)
+
+    with engine.connect() as conn:
+        columns = {column["name"]: column for column in inspect(conn).get_columns("users")}
+        assert {"google_sub", "email", "name", "picture"} <= set(columns)
+        assert columns["groq_key"]["nullable"] is True
+        assert conn.execute(
+            text("SELECT id, groq_key, label, key_valid FROM users WHERE id = 1")
+        ).one() == (1, "gsk_legacy", "Alice", 1)
+        conn.execute(
+            text(
+                "INSERT INTO users (google_sub, email, name, groq_key, label, key_valid) "
+                "VALUES ('sub-1', 'alice@example.com', 'Alice', NULL, 'Alice', 1)"
+            )
+        )
+        conn.commit()
+        assert conn.execute(text("SELECT COUNT(*) FROM recordings WHERE user_id = 1")).scalar() == 1
+
+    with engine.connect() as conn:
+        conn = conn.execution_options(isolation_level="AUTOCOMMIT")
+        _migrate_users_to_google(conn)
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT COUNT(*) FROM users")).scalar() == 2
     engine.dispose()
 
 

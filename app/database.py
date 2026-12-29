@@ -1,3 +1,4 @@
+import logging
 from pathlib import Path
 
 from sqlalchemy import event, inspect, text
@@ -58,24 +59,76 @@ async def init_db() -> None:
     from app import models  # noqa: F401
 
     async with engine.begin() as conn:
-        await conn.run_sync(_migrate_device_invites)
         await conn.run_sync(Base.metadata.create_all)
+
+    async with engine.connect() as conn:
+        await conn.execution_options(isolation_level="AUTOCOMMIT")
+        await conn.run_sync(_migrate_users_to_google)
+
+    async with engine.begin() as conn:
         await conn.run_sync(_add_missing_columns)
         await conn.run_sync(_ensure_indexes)
 
 
-def _migrate_device_invites(conn) -> None:
-    """device_invites switched from long link tokens to 6-digit codes.
-
-    The table only holds short-lived one-time codes, so dropping the old shape
-    loses nothing — it is recreated by create_all right after.
-    """
+def _migrate_users_to_google(conn) -> None:
     inspector = inspect(conn)
-    if "device_invites" not in inspector.get_table_names():
+    if "users" not in inspector.get_table_names():
         return
-    columns = {column["name"] for column in inspector.get_columns("device_invites")}
-    if "code" not in columns and "token" in columns:
-        conn.execute(text("DROP TABLE device_invites"))
+    columns = {column["name"]: column for column in inspector.get_columns("users")}
+    groq_column = columns.get("groq_key")
+    if "google_sub" in columns and groq_column is not None and groq_column["nullable"]:
+        return
+
+    logging.info("Rebuilding users for Google sign-in")
+
+    def value(name: str) -> str:
+        return name if name in columns else "NULL"
+
+    key_valid = "COALESCE(key_valid, 1)" if "key_valid" in columns else "1"
+
+    conn.exec_driver_sql("PRAGMA foreign_keys=OFF")
+    try:
+        conn.exec_driver_sql(
+            "CREATE TABLE users_new ("
+            " id INTEGER NOT NULL PRIMARY KEY,"
+            " google_sub VARCHAR(64),"
+            " email VARCHAR(255),"
+            " name VARCHAR(255),"
+            " picture VARCHAR(500),"
+            " groq_key VARCHAR(128),"
+            " label VARCHAR(255),"
+            " key_valid BOOLEAN,"
+            " created_at DATETIME,"
+            " last_seen_at DATETIME,"
+            " last_verified_at DATETIME)"
+        )
+        conn.exec_driver_sql(
+            "INSERT INTO users_new "
+            "(id, google_sub, email, name, picture, groq_key, label, key_valid, "
+            " created_at, last_seen_at, last_verified_at) "
+            f"SELECT id, {value('google_sub')}, {value('email')}, {value('name')}, "
+            f"{value('picture')}, {value('groq_key')}, {value('label')}, {key_valid}, "
+            f"{value('created_at')}, {value('last_seen_at')}, {value('last_verified_at')} "
+            "FROM users"
+        )
+        conn.exec_driver_sql("DROP TABLE users")
+        conn.exec_driver_sql("ALTER TABLE users_new RENAME TO users")
+        conn.exec_driver_sql(
+            "CREATE UNIQUE INDEX IF NOT EXISTS ix_users_google_sub ON users (google_sub)"
+        )
+        conn.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_users_email ON users (email)")
+        conn.exec_driver_sql(
+            "CREATE UNIQUE INDEX IF NOT EXISTS ix_users_groq_key ON users (groq_key)"
+        )
+    finally:
+        try:
+            broken = conn.exec_driver_sql("PRAGMA foreign_key_check").fetchall()
+        except Exception:
+            logging.warning("Could not run the foreign key check after the users rebuild")
+            broken = []
+        conn.exec_driver_sql("PRAGMA foreign_keys=ON")
+    if broken:
+        logging.warning("users rebuild left %d dangling foreign key(s)", len(broken))
 
 
 def _add_missing_columns(conn) -> None:
@@ -102,6 +155,13 @@ def _ensure_indexes(conn) -> None:
             "CREATE INDEX IF NOT EXISTS ix_recordings_user_created "
             "ON recordings (user_id, created_at)"
         )
+    )
+    conn.execute(
+        text("CREATE UNIQUE INDEX IF NOT EXISTS ix_users_google_sub ON users (google_sub)")
+    )
+    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_users_email ON users (email)"))
+    conn.execute(
+        text("CREATE UNIQUE INDEX IF NOT EXISTS ix_users_groq_key ON users (groq_key)")
     )
 
 

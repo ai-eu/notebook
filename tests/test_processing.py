@@ -99,7 +99,7 @@ def test_rejected_key_marks_the_recording_and_the_user(monkeypatch, tmp_path):
         await processing.process_recording(recording_id)
         recording, user = await _load(recording_id)
         assert recording.status == "error"
-        assert recording.error_message == "Groq rejected the API key. Sign in again with a valid key."
+        assert recording.error_message == "Groq rejected the API key. Update it in the Groq key settings."
         assert user.key_valid is False
 
     asyncio.run(scenario())

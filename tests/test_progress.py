@@ -5,6 +5,7 @@ from sqlalchemy import select
 
 from app.database import AsyncSessionLocal
 from app.main import app
+from conftest import sign_in
 from app.models import Recording, User
 from app.services import processing
 from app.services import transcriber
@@ -53,7 +54,7 @@ def test_transcribe_chunks_reports_chunk_progress(monkeypatch, tmp_path):
 def test_status_endpoint_includes_processing_progress():
     async def scenario():
         async with _client() as client:
-            await client.post("/api/auth/login", data={"key": KEY})
+            await sign_in(client, KEY)
             async with AsyncSessionLocal() as db:
                 user_id = (await db.execute(select(User))).scalars().first().id
                 db.add(

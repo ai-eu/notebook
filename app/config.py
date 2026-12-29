@@ -1,5 +1,9 @@
+import json
 from pathlib import Path
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from typing import Annotated
+
+from pydantic import field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 # All relative paths are anchored to the repository root, not the process cwd.
@@ -47,7 +51,7 @@ class Settings(BaseSettings):
     openrouter_transcription_model: str = "nvidia/nemotron-3.5-transcribe"
     # Domain terms (names, jargon) to bias recognition toward. Empty by default:
     # a provider that cannot use keyterms rejects the whole request with HTTP 400.
-    openrouter_keyterms: list[str] = []
+    openrouter_keyterms: Annotated[list[str], NoDecode] = []
     # --- Noise suppression before transcription (app/services/denoiser.py) ---
     # off | light (stationary noise: hum, hiss) | deep (adaptive, changing noise)
     denoise_level: str = "off"
@@ -56,7 +60,10 @@ class Settings(BaseSettings):
     # Noise threshold sensitivity: higher = more conservative (protects quiet speech)
     denoise_sensitivity: float = 2.0
     allow_self_registration: bool = True
-    validate_groq_key_on_login: bool = True
+    google_client_id: str | None = None
+    google_client_secret: str | None = None
+    google_redirect_uri: str = "http://localhost:8000/api/auth/google/callback"
+    allowed_emails: str = ""
     groq_validation_timeout: float = 10.0
     login_rate_limit_attempts: int = 10
     login_rate_limit_window_seconds: int = 60
@@ -110,7 +117,7 @@ class Settings(BaseSettings):
 
     # --- Translation settings (phrase-by-phrase translation of transcripts) ---
     translation_enabled: bool = True
-    translation_target_languages: list[str] = ["en", "uk", "pt-PT", "es"]
+    translation_target_languages: Annotated[list[str], NoDecode] = ["en", "uk", "pt-PT", "es"]
     translation_default_language: str = "uk"
     translation_batch_size: int = 10
     # ~2.7 characters of translation per output token: 2000 characters stay below
@@ -137,6 +144,25 @@ class Settings(BaseSettings):
     gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai"
     # Flash models spend output tokens on thinking, so the answer needs room.
     gemini_max_output_tokens: int = 2400
+
+    @field_validator("openrouter_keyterms", "translation_target_languages", mode="before")
+    @classmethod
+    def _parse_string_list(cls, value):
+        if isinstance(value, str):
+            text = value.strip()
+            if not text:
+                return []
+            if text.startswith("["):
+                try:
+                    parsed = json.loads(text)
+                except ValueError:
+                    parsed = None
+                if isinstance(parsed, list):
+                    return [str(item).strip() for item in parsed if str(item).strip()]
+            return [part.strip() for part in text.split(",") if part.strip()]
+        if isinstance(value, (list, tuple)):
+            return [str(item).strip() for item in value if str(item).strip()]
+        return value
 
     @property
     def effective_local_retention_days(self) -> int:

@@ -1,10 +1,3 @@
-"""Session cookie must work on plain HTTP, not only behind HTTPS.
-
-Regression: `Secure` was set unconditionally, so a device opening the app over
-HTTP (e.g. LAN) accepted the session cookie but never sent it back, ending up
-with an empty page after a successful code login.
-"""
-
 import asyncio
 
 import httpx
@@ -17,18 +10,23 @@ def _client() -> httpx.AsyncClient:
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
 
 
-def test_login_cookie_is_not_secure_on_http():
+def test_login_cookie_is_not_secure_on_http(monkeypatch):
+    async def fake_profile(code):
+        return {"sub": "google-cookie", "email": "alice@example.com", "name": "Alice"}
+
+    monkeypatch.setattr(settings, "session_cookie_secure", True)
+    monkeypatch.setattr("app.routers.auth.google_oauth.fetch_profile", fake_profile)
+
     async def scenario():
         async with _client() as client:
-            response = await client.post(
-                "/api/auth/login", data={"key": "gsk_" + "c" * 52}, follow_redirects=False
+            client.cookies.set("google_oauth_state", "state-1")
+            response = await client.get(
+                "/api/auth/google/callback?code=abc&state=state-1",
+                follow_redirects=False,
             )
             assert response.status_code == 303
             cookie = response.headers["set-cookie"].lower()
-            # Default in tests is SESSION_COOKIE_SECURE=false; when the setting is
-            # enabled, an HTTP request must still not produce a Secure cookie.
-            if settings.session_cookie_secure:
-                assert "secure" not in cookie
+            assert "secure" not in cookie
             assert "session_id=" in cookie
 
     asyncio.run(scenario())
